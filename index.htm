@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>全直径岩心电阻率实时反演系统</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap');
+        body { font-family: 'Inter', sans-serif; }
+        .chart-container { position: relative; height: 300px; width: 100%; }
+    </style>
+</head>
+<body class="bg-gray-50 p-4 sm:p-10">
+
+    <div id="app" class="max-w-4xl mx-auto bg-white rounded-xl shadow-2xl p-6 sm:p-10">
+        <header class="text-center mb-8">
+            <h1 class="text-3xl sm:text-4xl font-extrabold text-blue-700">基于 Transformer-PIML 的实时反演</h1>
+            <p class="text-gray-500 mt-2">上传 CSV 测井数据，即刻获取地层参数预测</p>
+        </header>
+
+        <!-- 上传区域 -->
+        <section class="mb-8 border-2 border-dashed border-blue-200 p-6 rounded-lg bg-blue-50">
+            <h2 class="text-xl font-semibold text-gray-700 mb-4">1. 数据上传</h2>
+            <input type="file" id="csvFile" accept=".csv" class="w-full text-sm text-gray-500
+                file:mr-4 file:py-2 file:px-4
+                file:rounded-full file:border-0
+                file:text-sm file:font-semibold
+                file:bg-blue-500 file:text-white
+                hover:file:bg-blue-600
+            "/>
+            <button id="predictBtn" class="mt-4 w-full sm:w-auto px-6 py-2 bg-green-600 text-white font-bold rounded-lg shadow-lg hover:bg-green-700 transition duration-150 transform hover:scale-105" onclick="predict()">
+                开始反演预测
+            </button>
+            <p id="fileNameDisplay" class="mt-2 text-sm text-gray-600">请上传符合格式要求的 CSV 文件。</p>
+        </section>
+
+        <!-- 结果区域 -->
+        <section id="resultsSection" class="hidden">
+            <h2 class="text-xl font-semibold text-gray-700 mb-4">2. 反演结果</h2>
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-8">
+                <!-- Resistivity Card -->
+                <div class="bg-red-50 p-4 rounded-lg shadow-md border-t-4 border-red-500">
+                    <p class="text-sm text-gray-500">电阻率 (Resistivity)</p>
+                    <p id="resResult" class="text-3xl font-bold text-red-600 mt-1">--</p>
+                    <p class="text-sm text-gray-500 mt-1">($\Omega \cdot m$)</p>
+                </div>
+                <!-- Radius Card -->
+                <div class="bg-yellow-50 p-4 rounded-lg shadow-md border-t-4 border-yellow-500">
+                    <p class="text-sm text-gray-500">侵入半径 (Radius)</p>
+                    <p id="radResult" class="text-3xl font-bold text-yellow-600 mt-1">--</p>
+                    <p class="text-sm text-gray-500 mt-1">(m)</p>
+                </div>
+                <!-- Height Card -->
+                <div class="bg-indigo-50 p-4 rounded-lg shadow-md border-t-4 border-indigo-500">
+                    <p class="text-sm text-gray-500">岩心高度 (Height)</p>
+                    <p id="heiResult" class="text-3xl font-bold text-indigo-600 mt-1">--</p>
+                    <p class="text-sm text-gray-500 mt-1">(m)</p>
+                </div>
+            </div>
+
+            <!-- 信号图表 -->
+            <h2 class="text-xl font-semibold text-gray-700 mb-4">3. 信号与预测趋势</h2>
+            <div class="bg-white p-4 rounded-lg shadow-inner border border-gray-200">
+                 <canvas id="signalChart" class="chart-container"></canvas>
+            </div>
+        </section>
+
+        <!-- 错误消息 -->
+        <div id="errorBox" class="hidden mt-6 p-4 bg-red-100 border border-red-400 text-red-700 rounded-lg"></div>
+
+        <!-- Loading Indicator -->
+        <div id="loadingBox" class="hidden mt-6 p-4 bg-blue-100 border border-blue-400 text-blue-700 rounded-lg items-center justify-center">
+            <svg class="animate-spin -ml-1 mr-3 h-5 w-5 text-blue-500" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+            </svg>
+            <span>正在加载模型并进行实时反演...</span>
+        </div>
+    </div>
+
+    <!-- 绘图依赖 -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@3.7.1/dist/chart.min.js"></script>
+
+    <script>
+        const predictBtn = document.getElementById('predictBtn');
+        const resultsSection = document.getElementById('resultsSection');
+        const loadingBox = document.getElementById('loadingBox');
+        const errorBox = document.getElementById('errorBox');
+        let signalChartInstance = null;
+
+        document.getElementById('csvFile').addEventListener('change', (event) => {
+            const file = event.target.files[0];
+            if (file) {
+                document.getElementById('fileNameDisplay').textContent = `已选择文件: ${file.name}`;
+            } else {
+                 document.getElementById('fileNameDisplay').textContent = '请上传符合格式要求的 CSV 文件。';
+            }
+        });
+
+        async function predict() {
+            const fileInput = document.getElementById('csvFile');
+            const file = fileInput.files[0];
+
+            errorBox.classList.add('hidden');
+            resultsSection.classList.add('hidden');
+
+            if (!file) {
+                errorBox.textContent = '请选择一个 CSV 文件进行上传。';
+                errorBox.classList.remove('hidden');
+                return;
+            }
+
+            // 模拟加载和预测过程
+            loadingBox.classList.remove('hidden');
+            predictBtn.disabled = true;
+
+            try {
+                // 读取文件内容 (模拟上传到后端)
+                const fileText = await file.text();
+
+                // --- 实际部署中，这里会是一个 AJAX/Fetch API Call 到 app.py 的预测接口 ---
+                // 示例:
+                // const response = await fetch('/api/predict', { method: 'POST', body: fileText });
+                // const result = await response.json();
+
+                // 由于在本环境中无法运行后端，我们在此模拟预测结果
+                const result = await simulatePrediction(fileText);
+
+                loadingBox.classList.add('hidden');
+                predictBtn.disabled = false;
+
+                if (result.error) {
+                    errorBox.textContent = `反演错误: ${result.error}`;
+                    errorBox.classList.remove('hidden');
+                    return;
+                }
+
+                displayResults(result.predictions);
+                renderChart(result.signal_data);
+
+            } catch (error) {
+                loadingBox.classList.add('hidden');
+                predictBtn.disabled = false;
+                errorBox.textContent = `系统错误或格式不匹配: ${error.message}`;
+                errorBox.classList.remove('hidden');
+            }
+        }
+
+        // --- 模拟后端预测功能 (仅用于展示) ---
+        async function simulatePrediction(fileText) {
+            // 解析 CSV 确保格式正确，否则会抛出错误
+            const lines = fileText.trim().split('\n');
+            if (lines.length < 5) {
+                 throw new Error('CSV 文件数据行数不足。');
+            }
+
+            // 检查列名
+            const headers = lines[0].split(',').map(h => h.trim());
+            const requiredHeaders = ['depth', 'RV04', 'IV04', 'RV06', 'IV06', 'RV10', 'IV10'];
+            if (!requiredHeaders.every(h => headers.includes(h))) {
+                 throw new Error('CSV 文件缺少必需的信号列 (RV/IV等)。');
+            }
+
+            // 提取信号数据用于绘图 (取深度和 RV04)
+            const signal_data = [];
+            for (let i = 1; i < lines.length; i++) {
+                const values = lines[i].split(',');
+                const depthIndex = headers.indexOf('depth');
+                const rv04Index = headers.indexOf('RV04');
+                if(depthIndex !== -1 && rv04Index !== -1) {
+                    signal_data.push({
+                        depth: parseFloat(values[depthIndex]),
+                        RV04: parseFloat(values[rv04Index])
+                    });
+                }
+            }
+
+
+            // --- 假设 app.py 运行成功并返回的结果 ---
+            await new Promise(resolve => setTimeout(resolve, 1500)); // 模拟网络延迟和推理时间
+
+            return {
+                predictions: {
+                    Resistivity: 12.54, // 模拟预测结果
+                    Radius: 0.1235,
+                    Height: 1.056,
+                },
+                signal_data: signal_data
+            };
+        }
+        // ------------------------------------------
+
+        function displayResults(predictions) {
+            document.getElementById('resResult').textContent = predictions.Resistivity.toFixed(4);
+            document.getElementById('radResult').textContent = predictions.Radius.toFixed(4);
+            document.getElementById('heiResult').textContent = predictions.Height.toFixed(4);
+            resultsSection.classList.remove('hidden');
+        }
+
+        function renderChart(signalData) {
+            const ctx = document.getElementById('signalChart').getContext('2d');
+
+            // 销毁旧实例
+            if (signalChartInstance) {
+                signalChartInstance.destroy();
+            }
+
+            // 准备 Chart.js 数据
+            const labels = signalData.map(d => d.depth.toFixed(2));
+            const dataRV04 = signalData.map(d => d.RV04);
+
+            signalChartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        label: 'RV04 Signal (Input)',
+                        data: dataRV04,
+                        borderColor: '#0072B2',
+                        backgroundColor: 'rgba(0, 114, 178, 0.1)',
+                        borderWidth: 2,
+                        pointRadius: 0,
+                        tension: 0.1
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    plugins: {
+                        title: {
+                            display: true,
+                            text: '输入信号波形 (RV04) 预览'
+                        },
+                        legend: { display: true }
+                    },
+                    scales: {
+                        x: { title: { display: true, text: '深度 (m)' } },
+                        y: { title: { display: true, text: '信号幅值' } }
+                    }
+                }
+            });
+        }
+    </script>
+</body>
+</html>
